@@ -3628,6 +3628,11 @@ var MapHelpers = (() => {
       var invitePrefill = { nome: "", email: "", funcionarioId: "" };
       var authBusy = false;
       var lastAuthEmail = ""; /* mantém o e-mail digitado se der erro */
+      /* Cadastro novo começa SEMPRE limpo: nome/e-mail de outra
+         pessoa (convite encaminhado, aparelho compartilhado, sessão
+         anterior) nunca vêm preenchidos. O rascunho guarda só o que
+         a própria pessoa digitou, para não perder se der erro. */
+      var signupDraft = { nome: "", email: "" };
       var authError = "";
       var authNotice = "";
       var cloudBooting = true;
@@ -4969,22 +4974,17 @@ var MapHelpers = (() => {
           });
         }).catch(function () {}).then(function () { pollBusy = false; });
       }
-      var cadastroConfigSyncedHash = "";
       function loadProfiles() {
         if (!sb || !isManagement()) return Promise.resolve();
         return sb.from("profiles").select("*").order("criado_em")
           .then(function (res) {
             if (!res.error && res.data) profilesList = res.data;
           }).then(function () {
-            /* Espelha modo/pré-aprovações no servidor (quando o script
-               já foi rodado) e aceita quem já pode entrar. */
-            try {
-              var hash = hashString(stableStringify(cadastroControle()));
-              if (hash !== cadastroConfigSyncedHash) {
-                cadastroConfigSyncedHash = hash;
-                syncCadastroConfigServer();
-              }
-            } catch (e) {}
+            /* Carregar NUNCA grava configuração no servidor: quem não
+               é a gestora principal tomava erro 403 (RLS) ao abrir o
+               app. Modo só é gravado quando a gestora principal muda;
+               pré-aprovação, quando a gestão convida/pré-aprova.
+               Aqui só aceita quem já pode entrar (pré-aprovado). */
             return processAutoCadastros();
           }).catch(function () {});
       }
@@ -5067,6 +5067,15 @@ var MapHelpers = (() => {
             return null;
           }
           stopAguardandoPoll();
+          if (profileMustChangePassword(profile, user)) {
+            /* Senha temporária do cadastro manual: antes de ver
+               qualquer dado da empresa, a pessoa cria a senha dela. */
+            authMode = "trocarsenha";
+            session = null;
+            screen = "perfil";
+            render();
+            return null;
+          }
           session = { role: profile.papel,
             employeeId: profile.employee_id ? Number(profile.employee_id) : null,
             rhId: profile.id, profileId: profile.id,
@@ -5605,6 +5614,10 @@ var MapHelpers = (() => {
           legalReturn = "perfil";
           accessPhotoPending = {};
           cadastroOpen = null;
+          inviteLanding = false;
+          invitePrefill = { nome: "", email: "", funcionarioId: "" };
+          signupDraft = { nome: "", email: "" };
+          lastAuthEmail = "";
           stopAguardandoPoll();
           stopCloudPolling();
           document.getElementById("sheet-root").innerHTML = "";
@@ -8148,14 +8161,14 @@ var MapHelpers = (() => {
           var primeiroNome = nome.split(" ")[0];
           html += '<h1 class="center-title" style="margin-top:26px">' +
             (authMode === "aguardando"
-              ? "Cadastro aguardando aceite da gestão"
+              ? "Cadastro recebido"
               : authMode === "recusado" ? "Cadastro não aceito"
               : "Acesso desativado") + "</h1>" +
-            '<p class="subtitle center-sub">' +
+            '<p class="subtitle center-sub" style="font-size:21px;line-height:1.5">' +
             (authMode === "aguardando"
-              ? "Olá, " + esc(primeiroNome) + "! Seu cadastro foi recebido. " +
-                "Assim que a gestão aceitar, você entra direto — esta tela " +
-                "confere sozinha, ou toque em <b>Atualizar</b>."
+              ? "Olá, " + esc(primeiroNome) + "! <b>Seu cadastro foi recebido. " +
+                "Aguarde a gestora aceitar. Você não precisa criar outra conta.</b><br>" +
+                "Assim que ela aceitar, você entra direto — esta tela confere sozinha."
               : authMode === "recusado"
               ? "Olá, " + esc(primeiroNome) + ". Seu cadastro não foi aceito " +
                 "pela gestão. Se isso não era para acontecer, fale com a gestora."
@@ -8178,9 +8191,38 @@ var MapHelpers = (() => {
             (authMode === "aguardando"
               ? '<button type="button" class="btn full" style="min-height:64px;font-size:20px" ' +
                 'data-action="auth-refresh">' + icon("check", "sm") + "Atualizar</button>" : "") +
-            '<button type="button" class="btn ghost full" data-action="sair">' +
-            icon("sair", "sm") + "Sair desta conta</button></div>" +
+            '<button type="button" class="btn ghost full" style="min-height:64px;font-size:20px" ' +
+            'data-action="sair">' +
+            icon("sair", "sm") + "Sair</button></div>" +
             legalLinksHtml("margin-top:22px");
+          return html;
+        }
+        if (authMode === "trocarsenha") {
+          var nomeTroca = (cloudProfile && cloudProfile.nome) ||
+            (cloudUser && cloudUser.email) || "";
+          html += '<h1 class="center-title" style="margin-top:26px">Troque sua senha</h1>' +
+            '<p class="subtitle center-sub" style="font-size:19px">Olá, ' +
+            esc(nomeTroca.split(" ")[0]) + "! Você entrou com uma senha temporária. " +
+            "Agora crie uma senha nova, só sua. É rápido:</p>" +
+            '<form id="auth-temp-pass-form" style="margin-top:22px">' +
+            '<p style="margin:0 0 8px;font-size:19px;font-weight:800;color:var(--gold)">' +
+            "Passo 1 — Escreva a senha nova</p>" +
+            authField("Senha nova",
+              passwordInput("password", "new-password", "6+ letras ou números"),
+              "Não use sua data de nascimento.") +
+            '<p style="margin:18px 0 8px;font-size:19px;font-weight:800;color:var(--gold)">' +
+            "Passo 2 — Escreva a mesma senha de novo</p>" +
+            authField("Repita a senha nova",
+              passwordInput("passwordConfirm", "new-password", "A mesma senha")) +
+            '<p style="margin:18px 0 8px;font-size:19px;font-weight:800;color:var(--gold)">' +
+            "Passo 3 — Toque no botão</p>" +
+            '<button type="submit" class="btn full" style="min-height:68px;font-size:21px"' +
+            (authBusy ? " disabled" : "") + ">" + icon("escudo", "sm") +
+            (authBusy ? "Salvando…" : "Salvar senha nova e entrar") + "</button></form>" +
+            '<p class="subtitle center-sub" style="margin-top:16px;font-size:17px">' +
+            "Guarde sua senha nova. Não passe para ninguém — nem para a gestão.</p>" +
+            '<button type="button" class="btn ghost full" style="margin-top:12px;min-height:60px;font-size:19px" ' +
+            'data-action="sair">' + icon("sair", "sm") + "Sair desta conta</button>";
           return html;
         }
         if (authMode === "novasenha") {
@@ -8228,10 +8270,23 @@ var MapHelpers = (() => {
           '" data-action="auth-mode" data-arg="criar">Criar conta</button></div>';
         if (criando && inviteLanding) {
           html += '<div class="privacy-note"><b>Você foi convidado(a) para o app da ' +
-            "Ro Fernandes Recepções.</b> Confira seu <b>nome</b> e seu <b>e-mail</b> " +
-            "(use o mesmo e-mail do convite), crie uma <b>senha só sua</b> e toque em " +
-            "<b>Criar Minha Conta</b>. Seu convite já está pré-aprovado: você entra " +
-            "direto no seu ponto.</div>";
+            "Ro Fernandes Recepções.</b> " +
+            (invitePrefill.nome
+              ? "Este convite foi feito para <b>" + esc(invitePrefill.nome) +
+                "</b>. Se você é outra pessoa, escreva o <b>seu</b> nome e o " +
+                "<b>seu</b> e-mail abaixo — a gestão confere antes de liberar. "
+              : "") +
+            "Escreva <b>seu nome completo</b> e <b>seu e-mail</b>" +
+            (invitePrefill.email
+              ? " (use o mesmo e-mail do convite: <b>" + esc(invitePrefill.email) +
+                "</b>)"
+              : "") +
+            ", crie uma <b>senha só sua</b> e toque em <b>Criar Minha Conta</b>. " +
+            (invitePrefill.email && invitePrefill.funcionarioId
+              ? "Seu convite já está pré-aprovado: você entra direto no seu ponto."
+              : "Depois de criar, <b>aguarde a gestora aceitar</b> em Novos " +
+                "Cadastros. Você não precisa criar outra conta.") +
+            "</div>";
         } else if (criando) {
           html += '<div class="privacy-note"><b>Atenção:</b> a <b>primeira conta criada</b> ' +
             "neste app vira automaticamente a <b>gestora principal</b>, com acesso total. " +
@@ -8242,13 +8297,16 @@ var MapHelpers = (() => {
         }
         html += '<form id="auth-form" data-mode="' + authMode + '" style="margin-top:20px">' +
           (criando ? authField("Seu nome completo",
-            '<input type="text" name="nome" autocomplete="name" required ' +
-            'value="' + esc(invitePrefill.nome) + '" ' +
-            'style="min-height:64px;font-size:20px" placeholder="Ex.: Rosângela Fernandes" />',
-            "É o nome que aparece no topo do app, em “Logado(a) como”.") : "") +
+            '<input type="text" name="nome" autocomplete="off" required ' +
+            'value="' + esc(signupDraft.nome) + '" ' +
+            'style="min-height:64px;font-size:20px" placeholder="Escreva seu nome completo" />',
+            "Escreva o seu nome, não o de outra pessoa. É o nome que aparece no topo do app.") : "") +
           authField("Seu e-mail",
-            '<input type="email" name="email" autocomplete="email" required ' +
-            'value="' + esc(lastAuthEmail) + '" ' +
+            '<input type="email" name="email" autocomplete="' +
+            (criando ? "off" : "email") + '" required ' +
+            'value="' + esc(criando
+              ? (signupDraft.email || (inviteLanding ? invitePrefill.email : ""))
+              : lastAuthEmail) + '" ' +
             'style="min-height:64px;font-size:20px" placeholder="nome@email.com" />',
             criando ? "Use um e-mail que você abre no celular: pode ser preciso confirmar a conta por ele."
               : "") +
@@ -8295,6 +8353,7 @@ var MapHelpers = (() => {
         authError = ""; authNotice = "";
         if (mode === "criar") {
           var nome = String(fd.get("nome") || "").trim();
+          signupDraft = { nome: nome, email: email };
           var confirm = String(fd.get("passwordConfirm") || "");
           if (!nome) { authError = "Escreva seu nome completo."; render(); return; }
           if (password.length < 6) {
@@ -8306,8 +8365,11 @@ var MapHelpers = (() => {
           }
           authBusy = true; render();
           sb.auth.signUp({ email: email, password: password,
-            options: { data: { nome: nome, email: email,
+            options: { data: { nome: nome, full_name: nome, email: email,
               origem: inviteLanding ? "convite" : "app",
+              /* Funcionário pretendido do convite: fica gravado no
+                 cadastro para a gestão aceitar já vinculado, sem
+                 precisar redigitar nem adivinhar quem é. */
               convite_funcionario_id: inviteLanding
                 ? invitePrefill.funcionarioId : "" } } }).then(function (res) {
             authBusy = false;
@@ -8316,6 +8378,9 @@ var MapHelpers = (() => {
               enterWithAuth(res.data.user);
               return;
             }
+            signupDraft = { nome: "", email: "" };
+            inviteLanding = false;
+            invitePrefill = { nome: "", email: "", funcionarioId: "" };
             authMode = "entrar";
             authNotice = "Conta criada! Enviamos um e-mail de confirmação para " + email +
               ". Abra a mensagem, toque no link de confirmação e depois entre aqui " +
@@ -8359,18 +8424,28 @@ var MapHelpers = (() => {
         var confirm = String(fd.get("passwordConfirm") || "");
         authError = ""; authNotice = "";
         if (password.length < 6) {
-          authError = "A senha precisa ter pelo menos 6 caracteres."; render(); return;
+          authError = "A senha nova está curta. Escreva pelo menos 6 letras ou números.";
+          render(); return;
         }
         if (password !== confirm) {
-          authError = "As duas senhas não são iguais. Confira e tente de novo.";
+          authError = "As duas senhas não são iguais. Confira e escreva a mesma senha nos dois lugares.";
           render(); return;
         }
         authBusy = true; render();
-        sb.auth.updateUser({ password: password }).then(function (res) {
+        var meta = {};
+        if (cloudUser.user_metadata)
+          Object.keys(cloudUser.user_metadata).forEach(function (k) {
+            meta[k] = cloudUser.user_metadata[k];
+          });
+        meta.must_change_password = false;
+        sb.auth.updateUser({ password: password, data: meta }).then(function (res) {
           authBusy = false;
           if (res.error) { authError = authErrorText(res.error); render(); return; }
+          if (cloudUser.user_metadata) cloudUser.user_metadata.must_change_password = false;
+          if (cloudProfile) cloudProfile.senha_temporaria = false;
+          bestEffortProfileColumns(cloudUser.id, { senha_temporaria: false });
           authMode = "entrar";
-          toast("Senha nova salva. Bem-vindo(a) de volta!");
+          toast("Senha nova salva. Bem-vindo(a)!");
           enterWithAuth(cloudUser);
         }).catch(function (err) {
           authBusy = false; authError = authErrorText(err); render();
@@ -10023,7 +10098,26 @@ var MapHelpers = (() => {
         var byName = data.employees.filter(function (e) {
           return normalizeCadastroName(e.name) === normalizeCadastroName(p.nome);
         })[0];
-        return byName ? String(byName.id) : "criar";
+        /* Sem sugestão confiável, devolve vazio: a gestão é obrigada
+           a escolher o funcionário (ou criar um novo) antes de
+           aceitar — nunca aceita sem vínculo por descuido. */
+        return byName ? String(byName.id) : "";
+      }
+      function suggestedEmployeeReason(p) {
+        var pre = preApprovalForEmail(profileEmail(p));
+        if (pre && pre.employeeId && byId(data.employees, Number(pre.employeeId)))
+          return "e-mail pré-aprovado pelo convite";
+        if (p.convite_employee_id &&
+            byId(data.employees, Number(p.convite_employee_id)))
+          return "veio pelo convite deste funcionário";
+        var email = normalizeCadastroEmail(profileEmail(p));
+        if (email && data.employees.some(function (e) {
+          return normalizeCadastroEmail(e.email) === email;
+        })) return "mesmo e-mail do cadastro na Equipe";
+        if (data.employees.some(function (e) {
+          return normalizeCadastroName(e.name) === normalizeCadastroName(p.nome);
+        })) return "mesmo nome do cadastro na Equipe";
+        return "";
       }
       function formatCadastroWhen(iso) {
         if (!iso) return "";
@@ -10042,10 +10136,12 @@ var MapHelpers = (() => {
             .then(function () {}).catch(function () {});
         } catch (e) {}
       }
-      /* Espelha modo e pré-aprovações nas tabelas do servidor, quando
-         o script já foi rodado (antes disso, ignora o erro). */
-      function syncCadastroConfigServer() {
-        if (!sb || !isManagement()) return;
+      /* Grava o MODO no servidor: só a gestora principal, e só
+         quando ela muda o modo (nunca ao carregar o app — era isso
+         que gerava o erro 403 para RH/gestor comum). A leitura usa
+         o modo guardado nas configurações, com padrão manual. */
+      function syncCadastroModeServer() {
+        if (!sb || !isMainManager()) return;
         var cc = cadastroControle();
         try {
           sb.from("cadastro_config").upsert([{
@@ -10053,15 +10149,25 @@ var MapHelpers = (() => {
             atualizado_por: (session && session.nome) || "",
             atualizado_em: new Date().toISOString()
           }], { onConflict: "id" }).then(function () {}).catch(function () {});
-          if (cc.preAprovacoes.length)
-            sb.from("cadastro_preaprovacoes").upsert(
-              cc.preAprovacoes.map(function (item) {
-                return { email: normalizeCadastroEmail(item.email),
-                  nome: item.nome || "", papel: item.papel || "funcionario",
-                  employee_id: item.employeeId != null ? String(item.employeeId) : null,
-                  criado_por: item.criadoPor || "" };
-              }), { onConflict: "email" })
-              .then(function () {}).catch(function () {});
+        } catch (e) {}
+      }
+      /* Grava as PRÉ-APROVAÇÕES no servidor: só a gestão, e só no
+         momento do convite/pré-aprovação — é o que faz o cadastro
+         com aquele e-mail já cair aceito e vinculado ao funcionário
+         certo, mesmo com o app da gestão fechado. */
+      function syncPreApprovalsServer() {
+        if (!sb || !isManagement()) return;
+        var cc = cadastroControle();
+        if (!cc.preAprovacoes.length) return;
+        try {
+          sb.from("cadastro_preaprovacoes").upsert(
+            cc.preAprovacoes.map(function (item) {
+              return { email: normalizeCadastroEmail(item.email),
+                nome: item.nome || "", papel: item.papel || "funcionario",
+                employee_id: item.employeeId != null ? String(item.employeeId) : null,
+                criado_por: item.criadoPor || "" };
+            }), { onConflict: "email" })
+            .then(function () {}).catch(function () {});
         } catch (e) {}
       }
       function registerPreApproval(email, nome, papel, employeeId, origem) {
@@ -10087,10 +10193,15 @@ var MapHelpers = (() => {
             criadoEm: new Date().toISOString() });
           changed = true;
         }
-        if (changed) { save(); syncCadastroConfigServer(); }
-        return changed;
+        if (changed) save();
+        /* Sempre tenta gravar no servidor, mesmo sem mudança local:
+           se a gravação anterior falhou, o convite não pode ficar
+           só neste aparelho. */
+        syncPreApprovalsServer();
+        return true;
       }
       function removePreApproval(email) {
+        if (!isManagement()) return;
         var alvo = normalizeCadastroEmail(email);
         var cc = cadastroControle();
         cc.preAprovacoes = cc.preAprovacoes.filter(function (item) {
@@ -10228,7 +10339,8 @@ var MapHelpers = (() => {
             por: "Pré-aprovação por convite" };
           if (cadastroModo() === "automatico")
             return { p: p, papel: "funcionario",
-              link: suggestedEmployeeForProfile(p), por: "Aceite automático" };
+              link: suggestedEmployeeForProfile(p) || "criar",
+              por: "Aceite automático" };
           return null;
         }).filter(Boolean);
         if (!fila.length) return Promise.resolve(false);
@@ -10263,7 +10375,7 @@ var MapHelpers = (() => {
           detail: "Quem já tem acesso continua entrando normalmente.",
           changes: [] });
         save();
-        syncCadastroConfigServer();
+        syncCadastroModeServer();
         render();
         toast("Modo de cadastro: " + cadastroModoLabel(modo) +
           ". Quem já tem acesso não muda.");
@@ -10272,8 +10384,16 @@ var MapHelpers = (() => {
       function handleCadastroAceitarSubmit(formEl) {
         var profileId = formEl.getAttribute("data-profile-id");
         var fd = new FormData(formEl);
-        acceptCadastro(profileId, String(fd.get("papel") || "funcionario"),
-          String(fd.get("employeeId") || "criar"), {});
+        var papel = String(fd.get("papel") || "funcionario");
+        var link = String(fd.get("employeeId") || "");
+        if (papel === "funcionario" && !link) {
+          toast("Falta vincular: escolha o funcionário da lista, ou " +
+            "“Criar funcionário novo com estes dados”.");
+          var sel = formEl.querySelector('select[name="employeeId"]');
+          if (sel) sel.focus();
+          return;
+        }
+        acceptCadastro(profileId, papel, link, {});
       }
       function handleCadastroRecusarSubmit(formEl) {
         var profileId = formEl.getAttribute("data-profile-id");
@@ -10298,6 +10418,373 @@ var MapHelpers = (() => {
           toast("Não consegui pré-aprovar. RH e Gestor só a gestora principal concede.");
         }
       }
+      /* ---------- cadastro manual pela gestão ----------
+         Para quem teve dificuldade de se cadastrar sozinho: a gestão
+         cria o acesso, vê o login e a senha temporária uma única vez
+         e passa para a pessoa. A senha temporária NUNCA é salva —
+         nem no banco, nem neste aparelho, nem no histórico. Ela vive
+         só na memória desta tela até o cartão ser fechado. A conta é
+         criada sem mexer na sessão de quem cadastrou (chamada isolada,
+         sem guardar a sessão nova), já aceita e vinculada, e no
+         primeiro acesso a pessoa é obrigada a trocar a senha antes
+         de ver qualquer dado da empresa. */
+      var manualOpen = false;
+      var manualPassword = "";
+      var manualShowPassword = true;
+      var manualAccessCard = null; /* {nome, email, senha} — só na memória */
+      var manualShowCard = true;
+      var manualCopied = "";
+      var manualDuplicate = null; /* {email, nome, papel, employeeId} */
+      var manualDraft = { nome: "", email: "", telefone: "", papel: "funcionario", employeeId: "criar" };
+      var TEMP_PASSWORD_WORDS = ["Casa", "Rio", "Sol", "Mar", "Flor", "Pedra",
+        "Lua", "Praia", "Campo", "Vento", "Lago", "Monte", "Porto", "Farol",
+        "Jardim", "Ponte", "Rua", "Cidade", "Terra", "Ceu", "Mata", "Areia",
+        "Barco", "Chave", "Porta", "Janela", "Mesa", "Cadeira", "Livro",
+        "Papel", "Caneta", "Relogio", "Manha", "Tarde", "Noite", "Verde",
+        "Azul", "Rosa", "Ouro", "Prata", "Forte", "Calmo", "Feliz", "Grande",
+        "Novo", "Bom", "Claro", "Livre"];
+      function generateTempPassword() {
+        function pick(max) {
+          var buf = new Uint32Array(1);
+          if (window.crypto && crypto.getRandomValues) crypto.getRandomValues(buf);
+          else buf[0] = Math.floor(Math.random() * 4294967296);
+          return buf[0] % max;
+        }
+        function word() { return TEMP_PASSWORD_WORDS[pick(TEMP_PASSWORD_WORDS.length)]; }
+        return word() + "-" + word() + "-" + (1000 + pick(9000)) + "-" + word() + "!";
+      }
+      function manualAccessText(nome, email, senha) {
+        var primeiro = String(nome || "").trim().split(/\s+/)[0] || "";
+        return "Olá, " + primeiro + "! Seu acesso ao app da Ro Fernandes está pronto.\n\n" +
+          "1. Abra o app e toque em Entrar.\n" +
+          "2. Login: " + email + "\n" +
+          "3. Senha temporária: " + senha + "\n\n" +
+          "Na primeira vez, o app vai pedir para você criar uma senha nova, só sua. " +
+          "Guarde bem e não passe para ninguém.";
+      }
+      function copyManualText(text, okMsg) {
+        function done(ok) {
+          manualCopied = ok ? okMsg
+            : "Não consegui copiar. Leia o login e a senha para a pessoa.";
+          render();
+          toast(manualCopied);
+        }
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(text).then(function () { done(true); },
+            function () { copyText(text, okMsg); done(true); });
+        } else { copyText(text, okMsg); done(true); }
+      }
+      function readManualDraft() {
+        var form = document.getElementById("cadastro-manual-form");
+        if (!form) return;
+        var fd = new FormData(form);
+        manualDraft = {
+          nome: String(fd.get("nome") || ""),
+          email: String(fd.get("email") || ""),
+          telefone: String(fd.get("telefone") || ""),
+          papel: String(fd.get("papel") || "funcionario"),
+          employeeId: String(fd.get("employeeId") || "criar")
+        };
+        var senha = String(fd.get("senha") || "");
+        if (senha) manualPassword = senha;
+      }
+      function profileMustChangePassword(p, user) {
+        var meta = user && user.user_metadata;
+        if (meta && meta.must_change_password === true) return true;
+        if (meta && meta.must_change_password === false) return false;
+        return !!(p && p.senha_temporaria === true);
+      }
+      function manualCadastroHtml(employees) {
+        if (manualAccessCard) {
+          var card = manualAccessCard;
+          return '<div class="card" style="margin-top:16px;border:2px solid var(--gold)">' +
+            '<p style="margin:0;font-size:22px;font-weight:800">Acesso pronto para ' +
+            esc(String(card.nome).split(/\s+/)[0]) + "</p>" +
+            '<p class="dim" style="margin:6px 0 0;font-size:17px">Passe estes dados para a pessoa agora. ' +
+            "A senha aparece só aqui, uma vez — depois não dá para ver de novo.</p>" +
+            '<p class="dim" style="margin:18px 0 0;font-weight:700">1. Login</p>' +
+            '<p style="margin:2px 0 0;font-size:24px;font-weight:800;word-break:break-all">' +
+            esc(card.email) + "</p>" +
+            '<p class="dim" style="margin:16px 0 0;font-weight:700">2. Senha temporária</p>' +
+            '<p style="margin:2px 0 0;font-size:28px;font-weight:800;letter-spacing:.02em;word-break:break-all">' +
+            esc(manualShowCard ? card.senha : "••••••••••••") + "</p>" +
+            '<button type="button" class="btn ghost" style="margin-top:10px" ' +
+            'data-action="cadastro-manual-toggle-card" aria-label="' +
+            (manualShowCard ? "Ocultar a senha" : "Mostrar a senha") + '">' +
+            (manualShowCard ? "Ocultar senha" : "Mostrar senha") + "</button>" +
+            '<p class="dim" style="margin:16px 0 0;font-size:17px">3. A pessoa entra com esses dados ' +
+            "e o app pede para ela criar uma senha nova, só dela.</p>" +
+            (manualCopied
+              ? '<p role="status" style="margin:14px 0 0;font-size:18px;font-weight:800;color:var(--green)">✓ ' +
+                esc(manualCopied) + "</p>" : "") +
+            '<div class="stack" style="margin-top:16px">' +
+            '<button type="button" class="btn full" style="min-height:64px;font-size:20px" ' +
+            'data-action="cadastro-manual-copy">Copiar acesso</button>' +
+            '<button type="button" class="btn ghost full" style="min-height:60px;font-size:19px" ' +
+            'data-action="cadastro-manual-share">Compartilhar</button>' +
+            '<button type="button" class="btn ghost full" style="min-height:60px;font-size:19px" ' +
+            'data-action="cadastro-manual-close-card">Pronto, já passei o acesso</button>' +
+            "</div></div>";
+        }
+        if (!manualOpen) {
+          return '<div style="margin-top:16px">' +
+            '<button type="button" class="btn full" style="min-height:68px;font-size:21px" ' +
+            'data-action="cadastro-manual-open">' + icon("maisCirculo", "sm") +
+            "Cadastrar manualmente</button>" +
+            '<p class="dim" style="margin:8px 0 0;font-size:16px;text-align:center">' +
+            "Para quem teve dificuldade de se cadastrar sozinho: você cria o acesso e " +
+            "passa o login e a senha para a pessoa.</p></div>";
+        }
+        var d = manualDraft;
+        var html = '<form id="cadastro-manual-form" class="card" style="margin-top:16px">' +
+          '<p style="margin:0;font-size:22px;font-weight:800">Cadastrar manualmente</p>' +
+          '<p class="dim" style="margin:6px 0 0;font-size:17px">Você cria o acesso e passa ' +
+          "o login e a senha para a pessoa. No primeiro acesso, ela cria a senha dela.</p>" +
+          '<p style="margin:20px 0 0;font-size:19px;font-weight:800;color:var(--gold)">' +
+          "Passo 1 — Quem é a pessoa?</p>" +
+          field("Nome completo",
+            '<input type="text" name="nome" required autocomplete="off" ' +
+            'style="min-height:64px;font-size:20px" placeholder="Ex.: Maria Silva" ' +
+            'aria-label="Nome completo da pessoa" value="' + esc(d.nome) + '" />') +
+          field("Login (e-mail da pessoa)",
+            '<input type="email" name="email" required autocomplete="off" inputmode="email" ' +
+            'style="min-height:64px;font-size:20px" placeholder="nome@email.com" ' +
+            'aria-label="Login, e-mail da pessoa" value="' + esc(d.email) + '" />',
+            "É com esse e-mail que a pessoa vai entrar.") +
+          field("Telefone / WhatsApp (se quiser)",
+            '<input type="tel" name="telefone" autocomplete="off" inputmode="tel" ' +
+            'style="min-height:64px;font-size:20px" placeholder="(47) 99999-9999" ' +
+            'aria-label="Telefone da pessoa" value="' + esc(d.telefone) + '" />') +
+          '<p style="margin:22px 0 0;font-size:19px;font-weight:800;color:var(--gold)">' +
+          "Passo 2 — O que a pessoa pode ver?</p>" +
+          field("Papel no app",
+            '<select name="papel" aria-label="Papel no app" style="min-height:64px;font-size:20px">' +
+            '<option value="funcionario"' + (d.papel === "funcionario" ? " selected" : "") +
+            ">Funcionário — só os próprios dados</option>" +
+            (isMainManager()
+              ? '<option value="rh"' + (d.papel === "rh" ? " selected" : "") +
+                ">RH — área de gestão (avisa a gestora)</option>" +
+                '<option value="gestora"' + (d.papel === "gestora" ? " selected" : "") +
+                ">Gestor — acesso total</option>"
+              : "") + "</select>",
+            isMainManager() ? "" : "RH e Gestor só a gestora principal concede.") +
+          field("Ligar a qual funcionário?",
+            '<select name="employeeId" aria-label="Funcionário ligado ao acesso" ' +
+            'style="min-height:64px;font-size:20px">' +
+            '<option value="criar"' + (d.employeeId === "criar" ? " selected" : "") +
+            ">Criar cadastro novo com estes dados</option>" +
+            (d.papel !== "funcionario"
+              ? '<option value=""' + (d.employeeId === "" ? " selected" : "") +
+                ">Sem cadastro de funcionário</option>" : "") +
+            employees.map(function (e) {
+              return '<option value="' + e.id + '"' +
+                (d.employeeId === String(e.id) ? " selected" : "") + ">" +
+                esc(e.name) + (e.email ? " · " + esc(e.email) : "") +
+                (e.active ? "" : " (desligado)") + "</option>";
+            }).join("") + "</select>",
+            "Escolha a pessoa na equipe, ou crie um cadastro novo com o nome acima.") +
+          '<p style="margin:22px 0 0;font-size:19px;font-weight:800;color:var(--gold)">' +
+          "Passo 3 — Senha temporária</p>" +
+          '<p class="dim" style="margin:6px 0 0;font-size:17px">Já criamos uma senha fácil ' +
+          "de ler. Você pode trocar, se quiser. Na primeira vez que entrar, a pessoa " +
+          "cria uma senha nova, só dela.</p>" +
+          field("Senha temporária",
+            '<input type="' + (manualShowPassword ? "text" : "password") + '" name="senha" ' +
+            'required autocomplete="off" style="min-height:68px;font-size:24px;font-weight:800" ' +
+            'aria-label="Senha temporária" value="' + esc(manualPassword) + '" />') +
+          '<div class="access-actions">' +
+          '<button type="button" class="btn ghost" style="min-height:60px;font-size:18px" ' +
+          'data-action="cadastro-manual-toggle" aria-label="' +
+          (manualShowPassword ? "Ocultar a senha" : "Mostrar a senha") + '">' +
+          (manualShowPassword ? "Ocultar senha" : "Mostrar senha") + "</button>" +
+          '<button type="button" class="btn ghost" style="min-height:60px;font-size:18px" ' +
+          'data-action="cadastro-manual-newpass">Criar outra senha</button>' +
+          '<button type="button" class="btn ghost" style="min-height:60px;font-size:18px" ' +
+          'data-action="cadastro-manual-copypass">Copiar senha</button></div>' +
+          (manualCopied
+            ? '<p role="status" style="margin:14px 0 0;font-size:18px;font-weight:800;color:var(--green)">✓ ' +
+              esc(manualCopied) + "</p>" : "");
+        if (manualDuplicate) {
+          html += '<div class="alert gold-bg" style="margin-top:18px">' +
+            '<p style="margin:0;font-size:19px;font-weight:800">Este login já existe: ' +
+            esc(manualDuplicate.email) + "</p>" +
+            '<p style="margin:6px 0 0;font-size:17px">A senha antiga não dá para descobrir — ' +
+            "ninguém consegue ver a senha de outra pessoa. Escolha um caminho:</p>" +
+            '<div class="stack" style="margin-top:14px">' +
+            '<button type="button" class="btn full" style="min-height:64px;font-size:19px" ' +
+            'data-action="cadastro-manual-reset">Enviar troca de senha para o e-mail</button>' +
+            '<button type="button" class="btn ghost full" style="min-height:60px;font-size:19px" ' +
+            'data-action="cadastro-manual-preapprove">Pré-aprovar este login</button>' +
+            "</div></div>";
+        }
+        html += '<div class="stack" style="margin-top:20px">' +
+          '<button type="submit" class="btn full" style="min-height:68px;font-size:21px"' +
+          (cadastroBusy ? " disabled" : "") + ">" +
+          (cadastroBusy ? "Criando acesso…" : "Criar acesso") + "</button>" +
+          '<button type="button" class="btn ghost full" style="min-height:60px;font-size:19px" ' +
+          'data-action="cadastro-manual-close"' + (cadastroBusy ? " disabled" : "") +
+          ">Voltar</button></div></form>";
+        return html;
+      }
+      function handleCadastroManualSubmit(formEl) {
+        if (!isManagement() || !sb || cadastroBusy) return;
+        readManualDraft();
+        var nome = manualDraft.nome.trim();
+        var email = normalizeCadastroEmail(manualDraft.email);
+        var telefone = manualDraft.telefone.trim();
+        var papel = manualDraft.papel || "funcionario";
+        var link = manualDraft.employeeId || "criar";
+        var senha = manualPassword;
+        if (!nome) { toast("Falta o nome. Escreva o nome completo da pessoa no Passo 1."); return; }
+        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+          toast("Confira o login no Passo 1: precisa ser um e-mail completo, como nome@email.com.");
+          return;
+        }
+        if (!senha || senha.length < 8) {
+          toast("A senha temporária está muito curta. Toque em “Criar outra senha”.");
+          return;
+        }
+        if (papel !== "funcionario" && !isMainManager()) {
+          toast("RH e Gestor só a gestora principal concede.");
+          return;
+        }
+        var jaExiste = profilesList.filter(function (p) {
+          return normalizeCadastroEmail(profileEmail(p)) === email;
+        })[0];
+        if (jaExiste) {
+          manualDuplicate = { email: email, nome: nome, papel: papel,
+            employeeId: link && link !== "criar" ? Number(link) : null };
+          manualCopied = "";
+          render();
+          toast("Este login já existe. A senha antiga não dá para descobrir.");
+          return;
+        }
+        var employeeId = null;
+        var createdEmployee = null;
+        if (link === "criar") {
+          var before = data.employees.length;
+          var emp = createEmployeeFromProfile({ nome: nome, telefone: telefone, email: email });
+          employeeId = emp.id;
+          if (data.employees.length > before) createdEmployee = emp;
+          if (!emp.phone && telefone) emp.phone = telefone;
+          if (!emp.email) emp.email = email;
+        } else if (link) employeeId = Number(link);
+        if (papel === "funcionario" && !employeeId) {
+          toast("Escolha o funcionário para ligar ou crie um cadastro novo no Passo 2.");
+          return;
+        }
+        var gestorId = cloudUser && cloudUser.id;
+        cadastroBusy = true;
+        manualDuplicate = null;
+        manualCopied = "";
+        render();
+        /* Chamada isolada: cria a conta sem guardar a sessão nova,
+           então quem cadastrou continua logado normalmente. */
+        cloudAuthJson(withRedirect("/auth/v1/signup"), {
+          email: email, password: senha,
+          data: { nome: nome, email: email, telefone: telefone, origem: "manual",
+            must_change_password: true,
+            cadastro_manual_por: (session && session.nome) || "",
+            convite_funcionario_id: employeeId ? String(employeeId) : "" }
+        }, true).then(function (res) {
+          var user = res && res.data && (res.data.user || res.data);
+          var duplicado = (res && res.error &&
+              /already registered|already exists|user already/i.test(res.error.message || "")) ||
+            (user && Array.isArray(user.identities) && user.identities.length === 0);
+          if (duplicado) {
+            cadastroBusy = false;
+            if (createdEmployee)
+              data.employees = data.employees.filter(function (e) { return e.id !== createdEmployee.id; });
+            manualDuplicate = { email: email, nome: nome, papel: papel, employeeId: employeeId };
+            render();
+            toast("Este login já existe. A senha antiga não dá para descobrir.");
+            return null;
+          }
+          if (!res || res.error || !user || !user.id) {
+            cadastroBusy = false;
+            if (createdEmployee)
+              data.employees = data.employees.filter(function (e) { return e.id !== createdEmployee.id; });
+            render();
+            toast(res && res.error ? authErrorText(res.error)
+              : "Não consegui criar o acesso agora. Confira a internet e tente de novo.");
+            return null;
+          }
+          if (gestorId && (!cloudUser || cloudUser.id !== gestorId)) {
+            /* Não era para acontecer: a sessão de quem cadastrou foi
+               preservada porque a sessão nova nunca é guardada. */
+            cadastroBusy = false;
+            render();
+            toast("A conta foi criada, mas confira se você continua logado como gestão.");
+            return null;
+          }
+          var newId = user.id;
+          function fetchNewProfile(tries) {
+            return sb.from("profiles").select("*").eq("id", newId).single()
+              .then(function (r) {
+                if (!r.error && r.data) return r.data;
+                if (tries <= 0) return null;
+                return new Promise(function (resolve) { setTimeout(resolve, 900); })
+                  .then(function () { return fetchNewProfile(tries - 1); });
+              }).catch(function () { return null; });
+          }
+          return fetchNewProfile(5).then(function (profile) {
+            var finish = function () {
+              cadastroBusy = false;
+              var por = (session && session.nome) || "Gestão";
+              recordCadastroDecision({ id: newId, nome: nome, email: email },
+                "aceito", papel, employeeId,
+                "Cadastro manual com senha temporária", por);
+              appendActivity({ category: "acesso", screen: "cadastros",
+                title: "Cadastrou manualmente " + nome,
+                detail: (papel === "funcionario" ? "Funcionário"
+                    : papel === "rh" ? "RH" : "Gestor") +
+                  (employeeId && byId(data.employees, employeeId)
+                    ? " · ligado a " + byId(data.employees, employeeId).name : "") +
+                  " · senha temporária entregue; troca obrigatória no primeiro acesso",
+                changes: [] });
+              manualAccessCard = { nome: nome, email: email, senha: senha };
+              manualShowCard = true;
+              manualCopied = "";
+              manualOpen = false;
+              manualPassword = "";
+              manualDraft = { nome: "", email: "", telefone: "",
+                papel: "funcionario", employeeId: "criar" };
+              save();
+              return loadProfiles().then(function () {
+                render();
+                toast("Acesso de " + nome.split(/\s+/)[0] +
+                  " criado. Passe o login e a senha temporária para a pessoa.");
+              });
+            };
+            if (!profile) {
+              /* Perfil ainda não apareceu: pré-aprova para já cair
+                 aceito e ligado quando aparecer. */
+              registerPreApproval(email, nome, papel, employeeId, "manual");
+              return finish();
+            }
+            return sb.from("profiles").update({
+              papel: papel,
+              employee_id: employeeId ? String(employeeId) : null,
+              ativo: true
+            }).eq("id", newId).then(function (upd) {
+              if (upd.error) registerPreApproval(email, nome, papel, employeeId, "manual");
+              bestEffortProfileColumns(newId, {
+                status_cadastro: "aceito", origem: "manual", email: email,
+                telefone: telefone, senha_temporaria: true,
+                decidido_por: (session && session.nome) || "Gestão",
+                decidido_em: new Date().toISOString()
+              });
+              return finish();
+            });
+          });
+        }).catch(function (err) {
+          cadastroBusy = false;
+          if (createdEmployee)
+            data.employees = data.employees.filter(function (e) { return e.id !== createdEmployee.id; });
+          render();
+          toast(authErrorText(err));
+        });
+      }
       function cadastrosScreen() {
         if (!isManagement()) {
           return screenTitle("Novos Cadastros", "") +
@@ -10319,6 +10806,9 @@ var MapHelpers = (() => {
             var email = profileEmail(p);
             var expanded = cadastroOpen && cadastroOpen.id === p.id
               ? cadastroOpen.kind : null;
+            var sugestaoId = suggestedEmployeeForProfile(p);
+            var sugestaoEmp = sugestaoId
+              ? byId(data.employees, Number(sugestaoId)) : null;
             var card = '<div class="card"><div class="access-person">' +
               userAvatarHtml(p.nome || "?", null) +
               '<span class="grow"><span class="name" style="display:block">' +
@@ -10326,7 +10816,14 @@ var MapHelpers = (() => {
               esc(email || "e-mail ainda não apareceu") +
               (p.criado_em ? "<br>Chegou em " + esc(formatCadastroWhen(p.criado_em)) : "") +
               " · " + esc(profileOrigemLabel(p)) +
-              '</span></span><span class="badge pendente">Aguardando</span></div>';
+              '</span></span><span class="badge pendente">Aguardando</span></div>' +
+              (sugestaoEmp
+                ? '<p style="margin:10px 0 0;font-size:17px"><b>Sugestão de vínculo:</b> ' +
+                  esc(sugestaoEmp.name) + ' <span class="dim">(' +
+                  esc(suggestedEmployeeReason(p)) + ")</span></p>"
+                : '<p style="margin:10px 0 0;font-size:17px"><b>Falta vincular:</b> ' +
+                  "este cadastro chegou sem funcionário ligado. Ao aceitar, " +
+                  "escolha quem é a pessoa na Equipe — ou crie o cadastro dela.</p>");
             if (!expanded) {
               card += '<div class="access-actions">' +
                 '<button type="button" class="btn" data-action="cadastro-open-aceitar" data-arg="' +
@@ -10339,30 +10836,47 @@ var MapHelpers = (() => {
               var suggested = suggestedEmployeeForProfile(p);
               card += '<form class="cadastro-aceitar-form" data-profile-id="' + p.id +
                 '" style="margin-top:14px">' +
+                '<p style="margin:0 0 4px;font-size:19px;font-weight:800;color:var(--gold)">' +
+                "Passo 1 — Vincular a qual funcionário? (obrigatório)</p>" +
+                field("Funcionário da Equipe",
+                  '<select name="employeeId" required aria-label="Funcionário vinculado ao cadastro" ' +
+                  'style="min-height:68px;font-size:20px">' +
+                  '<option value=""' + (suggested ? "" : " selected") +
+                  ">Escolha o funcionário…</option>" +
+                  employees.map(function (e) {
+                    return '<option value="' + e.id + '"' +
+                      (suggested === String(e.id) ? " selected" : "") + ">" +
+                      esc(e.name) + (e.email ? " · " + esc(e.email) : "") +
+                      (e.active ? "" : " (desligado)") + "</option>";
+                  }).join("") +
+                  '<option value="criar">Criar funcionário novo com estes dados</option>' +
+                  "</select>",
+                  suggested
+                    ? "Já deixamos a sugestão escolhida (" +
+                      esc(suggestedEmployeeReason(p)) +
+                      "). Confira se é a pessoa certa antes de aceitar."
+                    : "Sem vínculo, a pessoa não entra. Se ela ainda não está na " +
+                      "Equipe, escolha “Criar funcionário novo com estes dados”.") +
+                '<p style="margin:18px 0 4px;font-size:19px;font-weight:800;color:var(--gold)">' +
+                "Passo 2 — Papel no app</p>" +
                 field("Papel no app",
-                  '<select name="papel" aria-label="Papel no app">' +
+                  '<select name="papel" aria-label="Papel no app" ' +
+                  'style="min-height:64px;font-size:20px">' +
                   '<option value="funcionario" selected>Funcionário — só os próprios dados</option>' +
                   (isMainManager()
                     ? '<option value="rh">RH — área de gestão (avisa a gestora)</option>' +
                       '<option value="gestora">Gestor — acesso total</option>'
                     : "") +
                   "</select>",
-                  isMainManager() ? "" : "RH e Gestor só a gestora principal concede.") +
-                field("Vincular a qual funcionário?",
-                  '<select name="employeeId" aria-label="Funcionário vinculado ao cadastro">' +
-                  '<option value="criar"' + (suggested === "criar" ? " selected" : "") +
-                  ">Criar cadastro novo com estes dados</option>" +
-                  employees.map(function (e) {
-                    return '<option value="' + e.id + '"' +
-                      (suggested === String(e.id) ? " selected" : "") + ">" +
-                      esc(e.name) + (e.email ? " · " + esc(e.email) : "") +
-                      (e.active ? "" : " (desligado)") + "</option>";
-                  }).join("") + "</select>",
-                  "Funcionário sem vínculo não entra. Criar usa nome e e-mail deste cadastro, sem duplicar.") +
-                '<div class="access-actions">' +
-                '<button type="submit" class="btn"' + (cadastroBusy ? " disabled" : "") + ">" +
-                icon("check", "sm") + "Aceitar cadastro</button>" +
-                '<button type="button" class="btn ghost" data-action="cadastro-voltar">Voltar</button>' +
+                  isMainManager()
+                    ? "RH/Gestor também pode ficar vinculado ao próprio cadastro de funcionário."
+                    : "RH e Gestor só a gestora principal concede.") +
+                '<div class="stack" style="margin-top:16px">' +
+                '<button type="submit" class="btn full" style="min-height:68px;font-size:21px"' +
+                (cadastroBusy ? " disabled" : "") + ">" +
+                icon("check", "sm") + "Aceitar e vincular</button>" +
+                '<button type="button" class="btn ghost full" style="min-height:60px;font-size:19px" ' +
+                'data-action="cadastro-voltar">Voltar</button>' +
                 "</div></form>";
             } else {
               card += '<form class="cadastro-recusar-form" data-profile-id="' + p.id +
@@ -10380,6 +10894,7 @@ var MapHelpers = (() => {
             return card + "</div>";
           }).join("") + "</div>";
         }
+        html += manualCadastroHtml(employees);
         /* Avançado recolhido: modo, pré-aprovações e decisões. */
         var modo = cadastroModo();
         html += '<details class="cad-section" style="margin-top:16px"><summary>' +
@@ -30193,11 +30708,14 @@ var MapHelpers = (() => {
           "Recepções para você bater ponto, ver suas horas e assinar documentos.\n\n" +
           (link ? "Toque neste link — ele já abre direto na tela de criar sua conta:\n" +
             link + "\n\n" : "") +
-          "Confira seu nome e seu e-mail" +
+          "Escreva seu nome completo e seu e-mail" +
           (emp.email ? " (" + emp.email + ")" : "") +
-          ", crie uma senha só sua e toque em “Criar Minha Conta”. Seu convite já " +
-          "está pré-aprovado: você entra direto no seu ponto. Se aparecer a tela de " +
-          "aguardando aceite, me avise aqui que eu libero na hora. " +
+          ", crie uma senha só sua e toque em “Criar Minha Conta”. " +
+          (emp.email
+            ? "Seu convite já está pré-aprovado: você entra direto no seu ponto. " +
+              "Se aparecer a tela de aguardando aceite, me avise aqui que eu libero na hora. "
+            : "Depois de criar, aguarde eu aceitar em Novos Cadastros — " +
+              "você não precisa criar outra conta. ") +
           "Não compartilhe sua senha com ninguém.";
       }
       function inviteSheetHtml(emp) {
@@ -30211,9 +30729,11 @@ var MapHelpers = (() => {
           : emp.email
             ? "Ainda sem conta vinculada. O e-mail dele(a) já ficou pré-aprovado: " +
               "ao criar a conta pelo convite, entra direto, sem aguardar aceite."
-            : "Ainda sem conta vinculada. Cadastre o e-mail dele(a) na Equipe para o " +
-              "convite já cair pré-aprovado; sem isso, o cadastro aguarda aceite em " +
-              "Mais → Novos Cadastros.";
+            : "Ainda sem conta vinculada e SEM e-mail cadastrado: o convite " +
+              "não tem como pré-aprovar. Cadastre o e-mail dele(a) na Equipe e " +
+              "abra o convite de novo para já cair vinculado; sem isso, o " +
+              "cadastro aguarda aceite em Mais → Novos Cadastros (a sugestão " +
+              "de vínculo já vem escolhida lá).";
         var wa = whatsappLink(emp.phone);
         var msg = inviteMessageFor(emp);
         return '<div class="sheet-backdrop" data-action="backdrop"><div class="sheet" role="dialog" aria-modal="true" aria-label="Acesso do colaborador">' +
@@ -31806,6 +32326,11 @@ var MapHelpers = (() => {
         else if (action === "pay-tax") markTaxPaid(Number(arg));
         else if (action === "pay-salary") markSalaryPaid(Number(arg));
         else if (action === "auth-mode") {
+          if (arg === "criar" && authMode !== "criar") {
+            signupDraft = { nome: "",
+              email: inviteLanding ? invitePrefill.email : "" };
+            if (!inviteLanding) lastAuthEmail = "";
+          }
           authMode = arg; authError = ""; authNotice = "";
           screen = "perfil"; render(); window.scrollTo({ top: 0 });
         }
@@ -31850,6 +32375,102 @@ var MapHelpers = (() => {
         else if (action === "cadastro-pre-remover") {
           removePreApproval(arg); render();
           toast("Pré-aprovação removida. O próximo cadastro com esse e-mail aguarda aceite.");
+        }
+        else if (action === "cadastro-manual-open") {
+          if (!isManagement()) return;
+          manualOpen = true;
+          manualDuplicate = null;
+          manualCopied = "";
+          /* Sempre começa limpo: nunca herda nome/e-mail da pessoa
+             cadastrada antes neste aparelho. */
+          manualDraft = { nome: "", email: "", telefone: "",
+            papel: "funcionario", employeeId: "criar" };
+          manualPassword = generateTempPassword();
+          manualShowPassword = true;
+          render();
+        }
+        else if (action === "cadastro-manual-close") {
+          manualOpen = false;
+          manualPassword = "";
+          manualDuplicate = null;
+          manualCopied = "";
+          render();
+        }
+        else if (action === "cadastro-manual-toggle") {
+          readManualDraft();
+          manualShowPassword = !manualShowPassword;
+          render();
+        }
+        else if (action === "cadastro-manual-newpass") {
+          readManualDraft();
+          manualPassword = generateTempPassword();
+          manualShowPassword = true;
+          manualCopied = "";
+          render();
+          toast("Senha nova criada. Confira no Passo 3.");
+        }
+        else if (action === "cadastro-manual-copypass") {
+          readManualDraft();
+          copyManualText(manualPassword, "Senha copiada!");
+        }
+        else if (action === "cadastro-manual-toggle-card") {
+          manualShowCard = !manualShowCard;
+          render();
+        }
+        else if (action === "cadastro-manual-copy") {
+          if (manualAccessCard)
+            copyManualText(manualAccessText(manualAccessCard.nome,
+              manualAccessCard.email, manualAccessCard.senha),
+              "Copiado! Agora cole no WhatsApp da pessoa.");
+        }
+        else if (action === "cadastro-manual-share") {
+          if (manualAccessCard) {
+            var accessShareText = manualAccessText(manualAccessCard.nome,
+              manualAccessCard.email, manualAccessCard.senha);
+            if (navigator.share) {
+              navigator.share({ title: "Seu acesso ao app", text: accessShareText })
+                .then(function () {
+                  manualCopied = "Acesso compartilhado.";
+                  render();
+                }).catch(function () {});
+            } else {
+              copyManualText(accessShareText,
+                "Copiado! Agora cole no WhatsApp da pessoa.");
+            }
+          }
+        }
+        else if (action === "cadastro-manual-close-card") {
+          manualAccessCard = null;
+          manualCopied = "";
+          render();
+        }
+        else if (action === "cadastro-manual-reset") {
+          if (manualDuplicate && sb) {
+            var dupEmail = manualDuplicate.email;
+            sb.auth.resetPasswordForEmail(dupEmail).then(function (res) {
+              manualCopied = res.error
+                ? "Não consegui enviar agora. Tente de novo em instantes."
+                : "Enviado! A pessoa abre o e-mail " + dupEmail +
+                  ", toca no link e cria uma senha nova.";
+              render();
+              toast(manualCopied);
+            }).catch(function () {
+              toast("Sem conexão com a nuvem. Tente de novo em instantes.");
+            });
+          }
+        }
+        else if (action === "cadastro-manual-preapprove") {
+          if (manualDuplicate) {
+            if (registerPreApproval(manualDuplicate.email, manualDuplicate.nome,
+                manualDuplicate.papel, manualDuplicate.employeeId, "manual")) {
+              manualCopied = "Login pré-aprovado: quando a pessoa entrar com esse e-mail, já cai aceita e ligada.";
+              processAutoCadastros();
+            } else {
+              manualCopied = "Não consegui pré-aprovar. RH e Gestor só a gestora principal concede.";
+            }
+            render();
+            toast(manualCopied);
+          }
         }
         else if (action === "invite-base-save") {
           if (saveInviteBase()) { render(); toast("Link do app salvo na nuvem."); }
@@ -32374,6 +32995,14 @@ var MapHelpers = (() => {
         if (event.target.id === "cadastro-pre-form") {
           event.preventDefault();
           handleCadastroPreSubmit(event.target);
+        }
+        if (event.target.id === "cadastro-manual-form") {
+          event.preventDefault();
+          handleCadastroManualSubmit(event.target);
+        }
+        if (event.target.id === "auth-temp-pass-form") {
+          event.preventDefault();
+          handleAuthNewPassword(event.target);
         }
         if (event.target.id === "melhoria-form") {
           event.preventDefault();
